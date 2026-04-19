@@ -1,0 +1,13 @@
+.DS_Store
+/.build
+xcuserdata/
+DerivedData/
+.swiftpm/
+.netrc
+**/.build/**
+/.docs
+/DummyProjects
+/.codex
+/.derivedData
+/.build-benchmark
+/.audit/

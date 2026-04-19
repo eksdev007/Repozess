@@ -1,0 +1,459 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP_NAME="Repozess"
+EXECUTABLE_NAME="Reposes"
+BUNDLE_ID="com.repozess.app"
+DEFAULT_CONFIGURATION="debug"
+BUILD_ROOT="$ROOT_DIR/.build"
+SWIFTPM_LOCK_PATH="$BUILD_ROOT/.lock"
+SWIFT_BUILD_ARGS=(
+  --disable-sandbox
+  --package-path "$ROOT_DIR"
+  --scratch-path "$BUILD_ROOT"
+  --cache-path "$BUILD_ROOT/swiftpm-cache"
+  --config-path "$BUILD_ROOT/swiftpm-config"
+  --security-path "$BUILD_ROOT/swiftpm-security"
+)
+
+bundle_path() {
+  local configuration="${1:-$DEFAULT_CONFIGURATION}"
+  printf '%s/%s/%s.app' "$BUILD_ROOT" "$configuration" "$APP_NAME"
+}
+
+bundle_binary_path() {
+  local configuration="${1:-$DEFAULT_CONFIGURATION}"
+  printf '%s/Contents/MacOS/%s' "$(bundle_path "$configuration")" "$APP_NAME"
+}
+
+marketing_version() {
+  if [[ -n "${REPOZESS_MARKETING_VERSION:-}" ]]; then
+    printf '%s' "$REPOZESS_MARKETING_VERSION"
+    return
+  fi
+
+  local version
+  version="$(git -C "$ROOT_DIR" describe --tags --abbrev=0 2>/dev/null || true)"
+  if [[ -n "$version" ]]; then
+    printf '%s' "${version#v}"
+    return
+  fi
+
+  printf '0.1.0-beta'
+}
+
+build_version() {
+  if [[ -n "${REPOZESS_BUILD_VERSION:-}" ]]; then
+    printf '%s' "$REPOZESS_BUILD_VERSION"
+    return
+  fi
+
+  local count
+  count="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || true)"
+  if [[ -n "$count" ]]; then
+    printf '%s' "$count"
+    return
+  fi
+
+  printf '1'
+}
+
+repo_swiftpm_pids() {
+  local this_pid="$$"
+  local process_lines
+  local line
+  local pid
+  local command
+
+  process_lines="$(
+    /bin/ps -axo pid=,command= 2>/dev/null
+  )" || return 0
+
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+
+    pid="${line%% *}"
+    command="${line#"$pid"}"
+    command="${command# }"
+
+    [[ "$pid" != "$this_pid" ]] || continue
+    [[ "$command" == *"$ROOT_DIR"* ]] || continue
+
+    if [[
+      "$command" == *"swift-build"* ||
+      "$command" == *"swift build"* ||
+      "$command" == *"swift test"* ||
+      "$command" == *"swift-test"* ||
+      "$command" == *"llbuild"*
+    ]]; then
+      printf '%s\n' "$pid"
+    fi
+  done <<< "$process_lines"
+}
+
+clear_stale_swiftpm_lock() {
+  [[ -e "$SWIFTPM_LOCK_PATH" ]] || return 0
+
+  local active_pids
+  active_pids="$(repo_swiftpm_pids)"
+  if [[ -n "$active_pids" ]]; then
+    return 0
+  fi
+
+  echo "Removing stale SwiftPM lock at $SWIFTPM_LOCK_PATH" >&2
+  rm -f "$SWIFTPM_LOCK_PATH"
+}
+
+wait_for_repo_swiftpm() {
+  local timeout_seconds="${1:-60}"
+  local elapsed=0
+  local pids
+
+  pids="$(repo_swiftpm_pids)"
+  [[ -n "$pids" ]] || return 0
+
+  echo "Waiting for existing SwiftPM work in $ROOT_DIR: $(tr '\n' ' ' <<< "$pids")" >&2
+  while [[ -n "$pids" && "$elapsed" -lt "$timeout_seconds" ]]; do
+    sleep 1
+    elapsed=$((elapsed + 1))
+    pids="$(repo_swiftpm_pids)"
+  done
+
+  if [[ -n "$pids" ]]; then
+    echo "SwiftPM work did not clear after ${timeout_seconds}s: $(tr '\n' ' ' <<< "$pids")" >&2
+    exit 1
+  fi
+}
+
+prepare_build_state() {
+  wait_for_repo_swiftpm
+  clear_stale_swiftpm_lock
+}
+
+wait_for_app_exit() {
+  for _ in {1..20}; do
+    if ! pgrep -x "$APP_NAME" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.2
+  done
+
+  if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
+    pkill -x "$APP_NAME" >/dev/null 2>&1 || true
+    sleep 0.5
+  fi
+}
+
+wait_for_app_launch() {
+  local timeout_seconds="${1:-10}"
+  local elapsed=0
+
+  while [[ "$elapsed" -lt "$timeout_seconds" ]]; do
+    if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+    elapsed=$((elapsed + 1))
+  done
+
+  return 1
+}
+
+clean_build_state() {
+  local mode="${1:-stale}"
+
+  case "$mode" in
+    stale)
+      clear_stale_swiftpm_lock
+      rm -rf "$(bundle_path debug)" "$(bundle_path release)"
+      ;;
+    all)
+      wait_for_repo_swiftpm
+      rm -rf "$BUILD_ROOT"
+      ;;
+    *)
+      echo "usage: $0 clean [stale|all]" >&2
+      exit 2
+      ;;
+  esac
+}
+
+build_bundle() {
+  local configuration="$DEFAULT_CONFIGURATION"
+  local source_binary=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      debug|release)
+        configuration="$1"
+        ;;
+      --source-binary)
+        shift
+        [[ $# -gt 0 ]] || {
+          echo "missing value for --source-binary" >&2
+          exit 2
+        }
+        source_binary="$1"
+        ;;
+      *)
+        echo "usage: $0 bundle [debug|release] [--source-binary /path/to/Reposes]" >&2
+        exit 2
+        ;;
+    esac
+    shift
+  done
+
+  local build_dir="$ROOT_DIR/.build/$configuration"
+  local bundle_root
+  bundle_root="$(bundle_path "$configuration")"
+  local contents_dir="$bundle_root/Contents"
+  local macos_dir="$contents_dir/MacOS"
+  local resources_dir="$contents_dir/Resources"
+  local info_plist="$contents_dir/Info.plist"
+  local swiftpm_cache_dir="$BUILD_ROOT/swiftpm-cache"
+  local swiftpm_config_dir="$BUILD_ROOT/swiftpm-config"
+  local swiftpm_security_dir="$BUILD_ROOT/swiftpm-security"
+  local clang_module_cache_dir="$BUILD_ROOT/clang-module-cache"
+  local binary_path="$build_dir/$EXECUTABLE_NAME"
+  local marketing_version_value
+  marketing_version_value="$(marketing_version)"
+  local build_version_value
+  build_version_value="$(build_version)"
+  local icon_source_png="$ROOT_DIR/repozess.icon/Assets/Image.png"
+  local icon_output_path="$resources_dir/${APP_NAME}.icns"
+
+  mkdir -p \
+    "$swiftpm_cache_dir" \
+    "$swiftpm_config_dir" \
+    "$swiftpm_security_dir" \
+    "$clang_module_cache_dir"
+
+  export CLANG_MODULE_CACHE_PATH="$clang_module_cache_dir"
+  prepare_build_state
+
+  if [[ -n "$source_binary" ]]; then
+    binary_path="$source_binary"
+  else
+    swift build \
+      -c "$configuration" \
+      "${SWIFT_BUILD_ARGS[@]}" \
+      >&2
+  fi
+
+  [[ -x "$binary_path" ]] || {
+    echo "missing executable binary at $binary_path" >&2
+    exit 1
+  }
+
+  rm -rf "$bundle_root"
+  mkdir -p "$macos_dir" "$resources_dir"
+
+  cp "$binary_path" "$macos_dir/$APP_NAME"
+  chmod +x "$macos_dir/$APP_NAME"
+
+  if [[ -f "$icon_source_png" ]] && command -v iconutil >/dev/null 2>&1 && command -v sips >/dev/null 2>&1; then
+    local iconset_parent_dir
+    iconset_parent_dir="$(mktemp -d "${TMPDIR:-/tmp}/${APP_NAME}.iconset.XXXXXX")"
+    local iconset_dir="$iconset_parent_dir/${APP_NAME}.iconset"
+    mkdir -p "$iconset_dir"
+
+    for size in 16 32 128 256 512; do
+      sips -z "$size" "$size" "$icon_source_png" --out "$iconset_dir/icon_${size}x${size}.png" >/dev/null
+      local retina_size=$((size * 2))
+      sips -z "$retina_size" "$retina_size" "$icon_source_png" --out "$iconset_dir/icon_${size}x${size}@2x.png" >/dev/null
+    done
+
+    iconutil -c icns "$iconset_dir" -o "$icon_output_path"
+    rm -rf "$iconset_parent_dir"
+  fi
+
+  cat > "$info_plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>${APP_NAME}</string>
+  <key>CFBundleExecutable</key>
+  <string>${APP_NAME}</string>
+  <key>CFBundleIdentifier</key>
+  <string>${BUNDLE_ID}</string>
+  <key>CFBundleIconFile</key>
+  <string>${APP_NAME}</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>${APP_NAME}</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${marketing_version_value}</string>
+  <key>CFBundleVersion</key>
+  <string>${build_version_value}</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.developer-tools</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+</dict>
+</plist>
+EOF
+
+  codesign --force --deep --sign - "$bundle_root" >/dev/null
+  echo "$bundle_root"
+}
+
+run_app() {
+  local configuration="${1:-$DEFAULT_CONFIGURATION}"
+  local bundle_root
+  bundle_root="$(build_bundle "$configuration")"
+
+  osascript <<EOF >/dev/null 2>&1 || true
+if application id "${BUNDLE_ID}" is running then
+  tell application id "${BUNDLE_ID}" to quit
+end if
+EOF
+
+  wait_for_app_exit
+
+  if open "$bundle_root"; then
+    return 0
+  fi
+
+  sleep 1
+  open "$bundle_root"
+}
+
+terminate_repo_tests() {
+  local this_pid="$$"
+  local process_lines
+  local line
+  local pid
+  local command
+  local pids=()
+
+  process_lines="$(
+    /bin/ps -axo pid=,command= 2>/dev/null
+  )" || return 0
+
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+
+    pid="${line%% *}"
+    command="${line#"$pid"}"
+    command="${command# }"
+
+    [[ "$pid" != "$this_pid" ]] || continue
+    [[ "$command" == *"$ROOT_DIR"* || "$command" == *"$0"* ]] || continue
+
+    if [[
+      "$command" == *"swift test"* ||
+      "$command" == *"swift-test"* ||
+      "$command" == *"swiftpm-testing-helper"* ||
+      "$command" == *"xctest"* ||
+      "$command" == *"$0"*
+    ]]; then
+      pids+=("$pid")
+    fi
+  done <<< "$process_lines"
+
+  [[ ${#pids[@]} -gt 0 ]] || return 0
+
+  echo "Stopping stale test processes for $ROOT_DIR: ${pids[*]}" >&2
+  for pid in "${pids[@]}"; do
+    /bin/kill "$pid" 2>/dev/null || true
+  done
+  /bin/sleep 1
+
+  local remaining=()
+  for pid in "${pids[@]}"; do
+    if /bin/kill -0 "$pid" 2>/dev/null; then
+      remaining+=("$pid")
+    fi
+  done
+
+  [[ ${#remaining[@]} -gt 0 ]] || return 0
+
+  echo "Force stopping remaining test processes: ${remaining[*]}" >&2
+  for pid in "${remaining[@]}"; do
+    /bin/kill -9 "$pid" 2>/dev/null || true
+  done
+}
+
+run_tests() {
+  local swift_test_args=("$@")
+
+  if [[ " ${swift_test_args[*]} " != *" --disable-sandbox "* ]]; then
+    swift_test_args=("--disable-sandbox" "${swift_test_args[@]}")
+  fi
+
+  prepare_build_state
+  terminate_repo_tests
+  exec /usr/bin/env swift test "${SWIFT_BUILD_ARGS[@]}" "${swift_test_args[@]}"
+}
+
+usage() {
+  cat <<EOF
+usage: $0 <command> [options]
+
+commands:
+  bundle [debug|release] [--source-binary /path/to/Reposes]
+  clean [stale|all]
+  run [debug|release]
+  debug
+  logs
+  telemetry
+  verify
+  test [swift test args...]
+EOF
+}
+
+command="${1:-run}"
+if [[ $# -gt 0 ]]; then
+  shift
+fi
+
+case "$command" in
+  bundle)
+    build_bundle "$@"
+    ;;
+  clean)
+    clean_build_state "${1:-stale}"
+    ;;
+  run)
+    run_app "${1:-$DEFAULT_CONFIGURATION}"
+    ;;
+  debug)
+    build_bundle "$DEFAULT_CONFIGURATION" >/dev/null
+    lldb -- "$(bundle_binary_path "$DEFAULT_CONFIGURATION")"
+    ;;
+  logs)
+    run_app "$DEFAULT_CONFIGURATION"
+    /usr/bin/log stream --info --style compact --predicate "process == \"$APP_NAME\""
+    ;;
+  telemetry)
+    run_app "$DEFAULT_CONFIGURATION"
+    /usr/bin/log stream --info --style compact --predicate "subsystem == \"$BUNDLE_ID\""
+    ;;
+  verify)
+    run_app "$DEFAULT_CONFIGURATION"
+    wait_for_app_launch 10
+    ;;
+  test)
+    run_tests "$@"
+    ;;
+  --help|-h|help)
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

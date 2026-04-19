@@ -1,0 +1,32 @@
+# Build artifacts, generated runners, external dependencies, and tests.
+**/.build/**
+**/Tests/**
+
+# Thin app/bootstrap surfaces.
+Sources/Reposes/App/ReposesApp.swift
+
+# Presentation-only package.
+Packages/RepoSessUI/Sources/RepoSessUI/**
+
+# Shell scene and view composition surfaces.
+Packages/ReposesShell/Sources/ReposesShell/AppTheme.swift
+Packages/ReposesShell/Sources/ReposesShell/CanvasExportService.swift
+Packages/ReposesShell/Sources/ReposesShell/FramelessWindow.swift
+Packages/ReposesShell/Sources/ReposesShell/GraphChromeOverlays.swift
+Packages/ReposesShell/Sources/ReposesShell/OpenPanelService.swift
+Packages/ReposesShell/Sources/ReposesShell/RepoSessWelcomeView.swift
+Packages/ReposesShell/Sources/ReposesShell/ReposesShellApp.swift
+Packages/ReposesShell/Sources/ReposesShell/ReposesShellEntry.swift
+Packages/ReposesShell/Sources/ReposesShell/SettingsView.swift
+Packages/ReposesShell/Sources/ReposesShell/WelcomeShellView.swift
+Packages/ReposesShell/Sources/ReposesShell/WindowEnvironmentKey.swift
+Packages/ReposesShell/Sources/ReposesShell/WindowFlowSyncView.swift
+Packages/ReposesShell/Sources/ReposesShell/WindowReference.swift
+Packages/ReposesShell/Sources/ReposesShell/WorkspaceInspectorView.swift
+Packages/ReposesShell/Sources/ReposesShell/WorkspaceShellView.swift
+Packages/ReposesShell/Sources/ReposesShell/WorkspaceSidebarView.swift
+
+# Canvas rendering surface. Keep engine state/math covered separately.
+Packages/ReposesCanvasEngine/Sources/ReposesCanvasEngine/CanvasEngineView.swift
+Packages/ReposesCanvasEngine/Sources/ReposesCanvasEngine/CanvasGestureRecognizer.swift
+Packages/ReposesCanvasEngine/Sources/ReposesCanvasEngine/CanvasMetalSupport.swift

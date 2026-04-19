@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Workspace version = "1.0">
+  <FileRef location = "group:."></FileRef>
+  <FileRef location = "group:Packages/RepoSessUI"></FileRef>
+  <FileRef location = "group:Packages/ReposesCore"></FileRef>
+  <FileRef location = "group:Packages/ReposesIndexing"></FileRef>
+  <FileRef location = "group:Packages/ReposesGraph"></FileRef>
+  <FileRef location = "group:Packages/ReposesScene"></FileRef>
+  <FileRef location = "group:Packages/ReposesCanvasEngine"></FileRef>
+  <FileRef location = "group:Packages/ReposesShell"></FileRef>
+</Workspace>

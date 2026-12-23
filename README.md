@@ -4,11 +4,15 @@
 
 # Repozess
 
-Repozess is a native macOS app for exploring Swift repositories as an explainable semantic graph.
+Open an unfamiliar Swift project and see how its packages, files and types fit together. Repozess builds an interactive map on your Mac using SwiftSyntax.
 
-Open a local Swift codebase, let Repozess index it, then move through package, type, file, and relationship views on an interactive canvas. It is built for developers who need to understand unfamiliar code, review architectural changes, or explain how a Swift project fits together.
+[![A Swift repository mapped in Repozess](./screenshots/map.png)](./screenshots/map.png)
 
-![Repozess semantic map](./screenshots/map.png)
+## Try a code walkthrough
+
+1. Open a local Swift repository and pick a package in the [sidebar](./screenshots/sidebar.png).
+2. Focus on a type and follow a [relationship](./screenshots/bindings.png) to another part of the codebase.
+3. Check the [source snippet in the inspector](./screenshots/inspector.png) before drawing conclusions from the graph. Export the view to share it in a code review.
 
 ## What You Can Do
 
